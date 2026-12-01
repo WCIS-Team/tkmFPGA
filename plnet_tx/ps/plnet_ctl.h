@@ -8,6 +8,10 @@
  *   - /dev/mem  (default; needs the physical AXI-Lite base address)
  *   - UIO       (set PLNET_USE_UIO at build time; maps /dev/uioN)
  *
+ * A third, host-only back-end exists for the software-in-the-loop harness:
+ *   - fake regs (set PLNET_FAKE_REGS at build time; the register window is a
+ *     plain heap array, so plnet_ctl_selftest.c runs on a PC with no board)
+ *
  * The register map mirrors rtl/plnet_reg_bank.v exactly. Everything is 32-bit
  * little-endian MMIO.
  */
@@ -15,6 +19,12 @@
 #define PLNET_CTL_H
 
 #include <stdint.h>
+
+/* Size of the fake register window used by PLNET_FAKE_REGS builds. */
+#ifdef PLNET_FAKE_REGS
+#include <stddef.h>
+#define PLNET_FAKE_MAP_BYTES 0x1000u
+#endif
 
 /* Register offsets (bytes) -- keep in sync with rtl/plnet_reg_bank.v */
 #define PLNET_REG_ID          0x00u

@@ -12,28 +12,56 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <io.h>
+#else
 #include <unistd.h>
 #include <sys/mman.h>
+#endif
 
 #ifdef PLNET_USE_UIO
 #include <dirent.h>
 #endif
 
+/* Register access hooks. In a normal build these are the direct MMIO
+ * accesses. In a PLNET_FAKE_REGS build the harness can replace them with a
+ * register model (see plnet_ctl_selftest.c) so the PS-side logic can be
+ * exercised on a host with no board. */
+#ifdef PLNET_FAKE_REGS
+extern uint32_t plnet_fake_reg_read(void *ctx, uint32_t off);
+extern void     plnet_fake_reg_write(void *ctx, uint32_t off, uint32_t val);
+#endif
+
 static inline uint32_t reg_read(plnet_ctl *c, uint32_t off)
 {
+#ifdef PLNET_FAKE_REGS
+    return plnet_fake_reg_read(c, off);
+#else
     return c->regs[off >> 2];
+#endif
 }
 
 static inline void reg_write(plnet_ctl *c, uint32_t off, uint32_t val)
 {
+#ifdef PLNET_FAKE_REGS
+    plnet_fake_reg_write(c, off, val);
+#else
     c->regs[off >> 2] = val;
+#endif
 }
 
 static uint64_t now_ms(void)
 {
+#ifdef _WIN32
+    /* MinGW has no POSIX clock_gettime by default; GetTickCount64 is monotonic
+     * with millisecond resolution, which is all the MDIO timeout needs. */
+    extern unsigned long long GetTickCount64(void);
+    return (uint64_t)GetTickCount64();
+#else
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000ull + (uint64_t)ts.tv_nsec / 1000000ull;
+#endif
 }
 
 #ifdef PLNET_USE_UIO
@@ -56,6 +84,18 @@ static int find_uio(char *path, size_t len)
 int plnet_ctl_open(plnet_ctl *c, uintptr_t base)
 {
     memset(c, 0, sizeof(*c));
+#ifdef PLNET_FAKE_REGS
+    /* Host-side build against a plain memory array: the software-in-the-loop
+     * harness (plnet_ctl_selftest.c) injects the ID/version and the MDIO
+     * behaviour, so no board and no /dev/mem access is needed. */
+    (void)base;
+    c->map = malloc(PLNET_FAKE_MAP_BYTES);
+    if (!c->map) return -ENOMEM;
+    c->map_len = PLNET_FAKE_MAP_BYTES;
+    c->fd = -1;
+    c->regs = (volatile uint32_t *)c->map;
+    return 0;
+#else
 #ifdef PLNET_USE_UIO
     char path[128];
     if (find_uio(path, sizeof(path)) != 0) {
@@ -80,12 +120,17 @@ int plnet_ctl_open(plnet_ctl *c, uintptr_t base)
     }
     c->regs = (volatile uint32_t *)c->map;
     return 0;
+#endif
 }
 
 void plnet_ctl_close(plnet_ctl *c)
 {
+#ifdef PLNET_FAKE_REGS
+    free(c->map);
+#else
     if (c->map && c->map != MAP_FAILED) munmap(c->map, c->map_len);
     if (c->fd >= 0) close(c->fd);
+#endif
     memset(c, 0, sizeof(*c));
     c->fd = -1;
 }

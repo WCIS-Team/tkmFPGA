@@ -10,6 +10,7 @@
 
 | 路径 | 是什么 |
 |---|---|
+| `实现说明.md` | **详细实现文档**：数据流、逐模块内部、WJP1 字节级契约、寄存器表、验证链、限制 |
 | `rtl/plnet_tx_core.v` | 顶层：单 125 MHz 时钟，串起寄存器组、分片器、载荷 FIFO、MAC、MDIO |
 | `rtl/plnet_frame_frag.v` | WJP1 分片器：字节流 → 40 B 头 ＋ ≤1400 B 载荷；CRC32；START/END/ABORT |
 | `rtl/plnet_mac_tx.v` | GMII 以太网发送：MAC 头、可选 IPv4/UDP、自算 FCS、IFG |
@@ -24,7 +25,9 @@
 | `sim/run_sim.sh` | 一条命令跑完 生成→仿真→自检（iverilog） |
 | `sim/run_sim_xsim.ps1` | 同上，Windows + Vivado xsim 入口 |
 | `sim/run_sim_udp.ps1` | **USE_UDP=1** IPv4/UDP 路径自检（xsim，`-d TB_USE_UDP`） |
-| `ps/plnet_ctl.c/.h` | PS 侧：mmap 配置 + MDIO PHY 初始化 + 状态轮询（只做配置） |
+| `ps/plnet_ctl.c/.h` | PS 侧：mmap / UIO / **假寄存器**三后端；配置 + MDIO PHY 初始化 + 状态轮询 |
+| `ps/plnet_ctl_selftest.c` | **软件在环自测**（35 项）：ID 校验/配置顺序/EN 锁存/MDIO 超时，主机可跑 |
+| `ps/Makefile` | `make`（host）/ `make CROSS=aarch64-...`（板端）/ `make selftest`（自测） |
 | `scripts/synth_plnet.tcl` | xc7z030ffg676-2 OOC 综合布线，WNS/WHS 硬门禁 |
 | `scripts/package_ip.tcl` | 打包成 `.xcix` IP |
 | `board/README.md` | Layer 2：wrapper/PLL/XDC/PHY 表怎么写 |
@@ -103,7 +106,7 @@ plnet_frame_frag ──WJP1 包──► payload FIFO（9-bit = {last,byte}）
 
 ## 怎么验证（离线，无板也能做）
 
-> **当前状态（2026-12-01）**：①xsim RTL 仿真、②`xc7z030ffg676-2` 125 MHz 综合布线、③IP 打包**三项已实跑通过**（Vivado 2018.3.1）；另 **USE_UDP=1 路径也已仿真通过**（抓出并修复 IPv4 头布局错位 bug）。实测：2 WJP1 包/2449 字节逐字节一致；WNS=+3.203 ns、WHS=+0.090 ns（0 failing endpoints）；`plnet_tx_core.xcix` 生成且 integrity 通过。④PS 软件在环与全部板级项**未做**。详见 wiki `D-1796055491`、`D-1796068416`。
+> **当前状态（2026-12-01）**：**四项离线验证全部实跑通过**（Vivado 2018.3.1 + MinGW gcc 16.2.0）：①xsim RTL 仿真（裸 L2 ＋ `USE_UDP=1` 双路径）、②`xc7z030ffg676-2` 125 MHz 综合布线、③IP 打包、④**PS 软件在环**（35 检查/0 失败）。实测：2 WJP1 包/2449 字节逐字节一致；WNS=+3.203 ns、WHS=+0.090 ns（0 failing endpoints）；`plnet_tx_core.xcix` 生成且 integrity 通过。**全部板级项未测**（无板）。详见 wiki `D-1796055491`、`D-1796068416`。
 
 ### 1. 仿真（需要 iverilog 或 xsim）
 ```bash
@@ -127,8 +130,13 @@ vivado -mode batch -source scripts/package_ip.tcl
 ```
 判据：`build/ip/plnet_tx_core.xcix` 生成。
 
-### 4. PS 辅助软件在环
-`ps/plnet_ctl.c` 用一个寄存器模型（把 MMIO 换成数组）就能跑：`--base` 指向 `mmap` 的假窗口，验证 `ID` 校验、配置顺序、EN 锁存、MDIO 轮询超时。
+### 4. PS 软件在环（主机可跑，不需要板）
+```bash
+cd ps && make selftest        # 或手动：gcc -DPLNET_FAKE_REGS -o st plnet_ctl.c plnet_ctl_selftest.c
+```
+`-DPLNET_FAKE_REGS` 把寄存器窗口换成堆内存，`plnet_ctl_selftest.c` 注入假 ID / 假 MDIO 行为，
+验证 ID 校验、配置顺序（EN 后配置被拒、session=0 被拒）、EN 锁存、MDIO 超时与错误、寄存器值。
+判据：末行 `RESULT: PASS`，退出码 0（35 项检查，当前 0 失败）。
 
 ## 留待有板才能验证（离线不可证，别当成已验）
 
